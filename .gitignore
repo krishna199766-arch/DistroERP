@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+.env
+*.log
+.DS_Store
+coverage/
+
+# Database backups (contain all business data)
+apps/api/backups/

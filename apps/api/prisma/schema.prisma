@@ -1,0 +1,1703 @@
+// DistroERP database schema - Phase 1: foundation + masters
+// Every business table carries companyId so one database can hold several companies.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────── Foundation ─────────────────────────
+
+model Company {
+  id           Int      @id @default(autoincrement())
+  code         String   @unique
+  name         String
+  address1     String?
+  address2     String?
+  city         String?
+  pincode      String?
+  stateCode    String? // GST state code, e.g. "33" Tamil Nadu
+  gstin        String?
+  gstRegType   String   @default("REGULAR") // REGULAR | COMPOSITION | UNREGISTERED
+  // Companies with the same billing group can be billed together from one counter (module 31)
+  billingGroup String?
+  pan          String?
+  fssai        String?
+  phone        String?
+  email        String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  years             FinancialYear[]
+  taxCodes          TaxCode[]
+  manufacturers     Manufacturer[]
+  productCategories ProductCategory[]
+  products          Product[]
+  accountGroups     AccountGroup[]
+  parties           Party[]
+  areas             Area[]
+  schemes           Scheme[]
+  customerRates     CustomerRate[]
+  priceLevels       PriceLevel[]
+  godowns           Godown[]
+  reps              Rep[]
+  settingValues     SettingValue[]
+}
+
+model FinancialYear {
+  id         Int       @id @default(autoincrement())
+  companyId  Int
+  name       String // e.g. "2026-2027"
+  startDate  DateTime  @db.Date
+  endDate    DateTime  @db.Date
+  isClosed   Boolean   @default(false)
+  // Nothing dated on or before this day can be entered, changed or cancelled (day end / month end lock)
+  lockedUpto DateTime? @db.Date
+  closedAt   DateTime?
+  company    Company   @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+}
+
+model Role {
+  id          Int        @id @default(autoincrement())
+  name        String     @unique
+  description String?
+  isSystem    Boolean    @default(false) // system roles see every menu
+  users       User[]
+  menus       RoleMenu[]
+}
+
+model User {
+  id           Int       @id @default(autoincrement())
+  username     String    @unique
+  passwordHash String
+  fullName     String
+  email        String?
+  mobile       String?
+  roleId       Int
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  role         Role      @relation(fields: [roleId], references: [id])
+}
+
+model Menu {
+  id        Int        @id @default(autoincrement())
+  key       String     @unique // e.g. "master.product"
+  parentKey String?
+  label     String
+  route     String? // web route; null for a group
+  shortcut  String? // e.g. "Ctrl+D"
+  sequence  Int        @default(0)
+  roles     RoleMenu[]
+}
+
+model RoleMenu {
+  roleId    Int
+  menuId    Int
+  canView   Boolean @default(true)
+  canAdd    Boolean @default(false)
+  canEdit   Boolean @default(false)
+  canDelete Boolean @default(false)
+  canPrint  Boolean @default(false)
+  role      Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  menu      Menu    @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, menuId])
+}
+
+// Business configuration: definitions + values per company / role / user (most specific wins)
+model Setting {
+  key          String         @id
+  section      String // Masters Setting | Sales | Purchase | Accounts | Common Setting | Approval config
+  page         String // e.g. Billing
+  label        String
+  type         String // BOOL | INT | DECIMAL | TEXT | LIST
+  options      String? // comma separated for LIST
+  defaultValue String
+  help         String?
+  example      String?
+  sideEffects  String?
+  sequence     Int            @default(0)
+  values       SettingValue[]
+}
+
+model SettingValue {
+  id         Int     @id @default(autoincrement())
+  settingKey String
+  companyId  Int
+  scope      String  @default("COMPANY") // COMPANY | ROLE | USER
+  scopeId    Int     @default(0)
+  value      String
+  setting    Setting @relation(fields: [settingKey], references: [key], onDelete: Cascade)
+  company    Company @relation(fields: [companyId], references: [id])
+
+  @@unique([settingKey, companyId, scope, scopeId])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  companyId Int?
+  userId    Int?
+  entity    String
+  entityId  String
+  action    String // CREATE | UPDATE | DELETE | LOGIN
+  before    Json?
+  after     Json?
+  at        DateTime @default(now())
+
+  @@index([entity, entityId])
+}
+
+// ───────────────────────── Masters ─────────────────────────
+
+model TaxCode {
+  id            Int            @id @default(autoincrement())
+  companyId     Int
+  code          String
+  name          String
+  igst          Decimal        @default(0) @db.Decimal(6, 2)
+  cgst          Decimal        @default(0) @db.Decimal(6, 2)
+  sgst          Decimal        @default(0) @db.Decimal(6, 2)
+  cess          Decimal        @default(0) @db.Decimal(6, 2)
+  isExempt      Boolean        @default(false)
+  isActive      Boolean        @default(true)
+  company       Company        @relation(fields: [companyId], references: [id])
+  products      Product[]
+  purchaseLines PurchaseLine[]
+  saleLines     SaleLine[]
+  returnLines   ReturnLine[]
+
+  @@unique([companyId, code])
+}
+
+model Manufacturer {
+  id                 Int       @id @default(autoincrement())
+  companyId          Int
+  code               String
+  name               String
+  shortName          String?
+  retailMarginPct    Decimal   @default(0) @db.Decimal(6, 2)
+  wholesaleMarginPct Decimal   @default(0) @db.Decimal(6, 2)
+  creditDays         Int       @default(0)
+  allowBilling       Boolean   @default(true)
+  isActive           Boolean   @default(true)
+  company            Company   @relation(fields: [companyId], references: [id])
+  products           Product[]
+  schemes            Scheme[]
+
+  @@unique([companyId, code])
+}
+
+model ProductCategory {
+  id        Int       @id @default(autoincrement())
+  companyId Int
+  name      String
+  isActive  Boolean   @default(true)
+  company   Company   @relation(fields: [companyId], references: [id])
+  products  Product[]
+  schemes   Scheme[]
+
+  @@unique([companyId, name])
+}
+
+model Product {
+  id               Int                   @id @default(autoincrement())
+  companyId        Int
+  code             String
+  name             String
+  altName          String?
+  manufacturerId   Int?
+  categoryId       Int?
+  // GST
+  hsnCode          String?
+  taxCodeId        Int?
+  taxInclusive     Boolean               @default(false)
+  // Packing & units
+  uom              String                @default("NOS")
+  packSize         Decimal               @default(1) @db.Decimal(12, 3)
+  unitsPerCase     Int                   @default(0)
+  sellMultiples    Int                   @default(0)
+  // Rates (defaults; batch rates override)
+  mrp              Decimal               @default(0) @db.Decimal(14, 2)
+  saleRate         Decimal               @default(0) @db.Decimal(14, 2)
+  ptr              Decimal               @default(0) @db.Decimal(14, 2)
+  pts              Decimal               @default(0) @db.Decimal(14, 2)
+  costRate         Decimal               @default(0) @db.Decimal(14, 2)
+  // Controls
+  allowSale        Boolean               @default(true)
+  allowPurchase    Boolean               @default(true)
+  allowReturn      Boolean               @default(true)
+  allowDiscount    Boolean               @default(true)
+  maxDiscountPct   Decimal               @default(0) @db.Decimal(6, 2)
+  minMarginPct     Decimal               @default(0) @db.Decimal(6, 2)
+  reorderLevel     Decimal               @default(0) @db.Decimal(12, 3)
+  minStock         Decimal               @default(0) @db.Decimal(12, 3)
+  maxStock         Decimal               @default(0) @db.Decimal(12, 3)
+  shelfLifeDays    Int                   @default(0)
+  minShelfLifeDays Int                   @default(0)
+  scheduleH        Boolean               @default(false)
+  rackNo           String?
+  barcode          String?
+  // Shown in the customer web ordering catalogue ("allow online order")
+  allowOnline      Boolean               @default(true)
+  isActive         Boolean               @default(true)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  company          Company               @relation(fields: [companyId], references: [id])
+  manufacturer     Manufacturer?         @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  category         ProductCategory?      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  taxCode          TaxCode?              @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
+  batches          Batch[]
+  purchaseLines    PurchaseLine[]
+  saleLines        SaleLine[]
+  returnLines      ReturnLine[]
+  stockMoves       StockMovement[]
+  schemes          Scheme[]
+  customerRates    CustomerRate[]
+  orderLines       SalesOrderLine[]
+  poLines          PurchaseOrderLine[]
+  priceListRates   PriceListRate[]
+  transferLines    StockTransferLine[]
+  challanLines     DeliveryChallanLine[]
+  countLines       StockCountLine[]
+
+  bomOutputs Bom[]     @relation("BomOutput")
+  bomInputs  BomLine[] @relation("BomInput")
+
+  @@unique([companyId, code])
+  @@index([companyId, name])
+}
+
+model Batch {
+  id            Int                   @id @default(autoincrement())
+  productId     Int
+  batchNo       String
+  expiryDate    DateTime?             @db.Date
+  mfgDate       DateTime?             @db.Date
+  mrp           Decimal               @default(0) @db.Decimal(14, 2)
+  saleRate      Decimal               @default(0) @db.Decimal(14, 2)
+  purchaseRate  Decimal               @default(0) @db.Decimal(14, 2)
+  costRate      Decimal               @default(0) @db.Decimal(14, 2)
+  product       Product               @relation(fields: [productId], references: [id])
+  purchaseLines PurchaseLine[]
+  saleLines     SaleLine[]
+  returnLines   ReturnLine[]
+  stockMoves    StockMovement[]
+  transferLines StockTransferLine[]
+  challanLines  DeliveryChallanLine[]
+  countLines    StockCountLine[]
+
+  @@unique([productId, batchNo, mrp])
+}
+
+model AccountGroup {
+  id        Int            @id @default(autoincrement())
+  companyId Int
+  name      String
+  parentId  Int?
+  nature    String // ASSET | LIABILITY | INCOME | EXPENSE
+  sequence  Int            @default(0)
+  isSystem  Boolean        @default(false)
+  company   Company        @relation(fields: [companyId], references: [id])
+  parent    AccountGroup?  @relation("GroupTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children  AccountGroup[] @relation("GroupTree")
+  parties   Party[]
+
+  @@unique([companyId, name])
+}
+
+model Area {
+  id        Int      @id @default(autoincrement())
+  companyId Int
+  name      String
+  type      String   @default("AREA") // AREA | MARKET | SALES_BEAT | DELIVERY_BEAT
+  city      String?
+  isActive  Boolean  @default(true)
+  company   Company  @relation(fields: [companyId], references: [id])
+  parties   Party[]
+  schemes   Scheme[]
+  repBeats  RepBeat[]
+
+  @@unique([companyId, type, name])
+}
+
+model Rep {
+  id            Int     @id @default(autoincrement())
+  companyId     Int
+  code          String
+  name          String
+  mobile        String?
+  email         String?
+  monthlyTarget Decimal @default(0) @db.Decimal(14, 2)
+  commissionPct Decimal @default(0) @db.Decimal(6, 2)
+  isActive      Boolean @default(true)
+  company       Company @relation(fields: [companyId], references: [id])
+  parties       Party[]
+  appAccount    RepAccount?
+  beats         RepBeat[]
+  visits        RepVisit[]
+  collections   RepCollection[]
+
+  @@unique([companyId, code])
+}
+
+// Customers, suppliers and other ledgers share one table (they are all ledgers in accounts)
+model Party {
+  id              Int               @id @default(autoincrement())
+  companyId       Int
+  type            String // CUSTOMER | SUPPLIER | BANK | CASH | GENERAL
+  code            String
+  name            String
+  groupId         Int?
+  billType        String            @default("CREDIT") // CASH | CREDIT
+  contactPerson   String?
+  address1        String?
+  address2        String?
+  city            String?
+  district        String?
+  pincode         String?
+  phone           String?
+  mobile          String?
+  email           String?
+  // Tax & licences
+  gstin           String?
+  gstRegType      String            @default("UNREGISTERED") // REGULAR | COMPOSITION | UNREGISTERED | CONSUMER
+  stateCode       String?
+  pan             String?
+  dlNo1           String?
+  dlNo2           String?
+  dlExpiry        DateTime?         @db.Date
+  fssai           String?
+  // Credit control
+  creditLimit     Decimal           @default(0) @db.Decimal(14, 2)
+  creditDays      Int               @default(0)
+  maxDueBills     Int               @default(0)
+  interestPct     Decimal           @default(0) @db.Decimal(6, 2)
+  cashDiscPct     Decimal           @default(0) @db.Decimal(6, 2)
+  openingBalance  Decimal           @default(0) @db.Decimal(14, 2)
+  openingDrCr     String            @default("DR")
+  // Sales links
+  repId           Int?
+  areaId          Int?
+  allowReturns    Boolean           @default(true)
+  allowBilling    Boolean           @default(true)
+  smsConsent      Boolean           @default(false)
+  // Shop location (module 33): pinned from the rep's first GPS visit, or typed in
+  latitude        Decimal?          @db.Decimal(10, 7)
+  longitude       Decimal?          @db.Decimal(10, 7)
+  isActive        Boolean           @default(true)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  company         Company           @relation(fields: [companyId], references: [id])
+  group           AccountGroup?     @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  rep             Rep?              @relation(fields: [repId], references: [id], onDelete: Restrict)
+  area            Area?             @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  purchases       Purchase[]
+  sales           Sale[]
+  vouchers        Voucher[]         @relation("VoucherParty")
+  accountVouchers Voucher[]         @relation("VoucherAccount")
+  returns         ReturnDoc[]
+  ledgerEntries   LedgerEntry[]
+  repVisits       RepVisit[]
+  repCollections  RepCollection[]
+  journalLines    JournalLine[]
+  journalsPaid    Journal[]         @relation("JournalAccount")
+  schemes         Scheme[]
+  customerRates   CustomerRate[]
+  salesOrders     SalesOrder[]
+  purchaseOrders  PurchaseOrder[]
+  challans        DeliveryChallan[]
+  // Price level (retail / wholesale / stockist …) that sets this customer's normal rates
+  priceLevelId    Int?
+  priceLevel      PriceLevel?       @relation(fields: [priceLevelId], references: [id], onDelete: Restrict)
+  // Sign-in for the customer web ordering portal (module 34)
+  portalAccount   PortalAccount?
+
+  @@unique([companyId, code])
+  @@index([companyId, type, name])
+}
+
+// ───────────────────────── Documents & stock ─────────────────────────
+
+// Running number per company, year and document type, e.g. PUR/26-27/00001
+model DocSequence {
+  id        Int    @id @default(autoincrement())
+  companyId Int
+  fyId      Int
+  docType   String // PURCHASE | SALE | ...
+  prefix    String
+  nextNo    Int    @default(1)
+
+  @@unique([companyId, fyId, docType])
+}
+
+model Purchase {
+  id                  Int            @id @default(autoincrement())
+  companyId           Int
+  fyId                Int
+  docNo               String
+  docDate             DateTime       @db.Date
+  supplierId          Int
+  supplierInvoiceNo   String
+  supplierInvoiceDate DateTime       @db.Date
+  invoiceAmount       Decimal        @default(0) @db.Decimal(14, 2) // as printed on the supplier bill
+  billType            String         @default("CREDIT") // CASH | CREDIT
+  isInterState        Boolean        @default(false)
+  cashDiscPct         Decimal        @default(0) @db.Decimal(6, 2)
+  grossAmount         Decimal        @default(0) @db.Decimal(14, 2) // qty x rate
+  itemDiscAmount      Decimal        @default(0) @db.Decimal(14, 2)
+  cashDiscAmount      Decimal        @default(0) @db.Decimal(14, 2)
+  taxableAmount       Decimal        @default(0) @db.Decimal(14, 2)
+  cgstAmount          Decimal        @default(0) @db.Decimal(14, 2)
+  sgstAmount          Decimal        @default(0) @db.Decimal(14, 2)
+  igstAmount          Decimal        @default(0) @db.Decimal(14, 2)
+  cessAmount          Decimal        @default(0) @db.Decimal(14, 2)
+  freightAmount       Decimal        @default(0) @db.Decimal(14, 2)
+  otherCharges        Decimal        @default(0) @db.Decimal(14, 2)
+  roundOff            Decimal        @default(0) @db.Decimal(14, 2)
+  netAmount           Decimal        @default(0) @db.Decimal(14, 2)
+  status              String         @default("SAVED") // SAVED | CANCELLED
+  remarks             String?
+  createdBy           Int
+  updatedBy           Int?
+  cancelledAt         DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  supplier            Party          @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  godownId            Int? // received into (empty = main godown)
+  godown              Godown?        @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  lines               PurchaseLine[]
+
+  @@unique([companyId, fyId, docNo])
+  @@index([companyId, fyId, docDate])
+  @@index([supplierId, supplierInvoiceNo])
+}
+
+model PurchaseLine {
+  id             Int                @id @default(autoincrement())
+  purchaseId     Int
+  lineNo         Int
+  productId      Int
+  batchId        Int
+  batchNo        String
+  expiryDate     DateTime?          @db.Date
+  mfgDate        DateTime?          @db.Date
+  qty            Decimal            @db.Decimal(12, 3)
+  freeQty        Decimal            @default(0) @db.Decimal(12, 3)
+  rate           Decimal            @db.Decimal(14, 4) // purchase rate per unit
+  mrp            Decimal            @default(0) @db.Decimal(14, 2)
+  saleRate       Decimal            @default(0) @db.Decimal(14, 2)
+  discPct        Decimal            @default(0) @db.Decimal(6, 2)
+  grossAmount    Decimal            @db.Decimal(14, 2)
+  discAmount     Decimal            @default(0) @db.Decimal(14, 2)
+  cashDiscAmount Decimal            @default(0) @db.Decimal(14, 2)
+  taxableAmount  Decimal            @db.Decimal(14, 2)
+  taxCodeId      Int
+  gstPct         Decimal            @db.Decimal(6, 2)
+  cgstAmount     Decimal            @default(0) @db.Decimal(14, 2)
+  sgstAmount     Decimal            @default(0) @db.Decimal(14, 2)
+  igstAmount     Decimal            @default(0) @db.Decimal(14, 2)
+  cessPct        Decimal            @default(0) @db.Decimal(6, 2)
+  cessAmount     Decimal            @default(0) @db.Decimal(14, 2)
+  lineTotal      Decimal            @db.Decimal(14, 2)
+  costRate       Decimal            @db.Decimal(14, 4) // landed cost per unit incl. free goods, excl. GST
+  // The purchase order line this receipt delivers (received quantity of a PO = sum over saved purchases)
+  poLineId       Int?
+  poLine         PurchaseOrderLine? @relation(fields: [poLineId], references: [id], onDelete: Restrict)
+  purchase       Purchase           @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product        Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch          Batch              @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  taxCode        TaxCode            @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
+
+  @@index([productId])
+}
+
+// Every stock in/out. Current stock = sum(qtyIn + freeIn - qtyOut - freeOut).
+model StockMovement {
+  id         Int      @id @default(autoincrement())
+  companyId  Int
+  fyId       Int
+  date       DateTime @db.Date
+  productId  Int
+  batchId    Int
+  qtyIn      Decimal  @default(0) @db.Decimal(12, 3)
+  freeIn     Decimal  @default(0) @db.Decimal(12, 3)
+  qtyOut     Decimal  @default(0) @db.Decimal(12, 3)
+  freeOut    Decimal  @default(0) @db.Decimal(12, 3)
+  value      Decimal  @default(0) @db.Decimal(14, 2)
+  sourceType String // PURCHASE | SALE | ...
+  sourceId   Int
+  sourceLine Int?
+  // Godown the stock is in; empty = the company's default (main) godown
+  godownId   Int?
+  createdAt  DateTime @default(now())
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch      Batch    @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  godown     Godown?  @relation(fields: [godownId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, productId, batchId])
+  @@index([sourceType, sourceId])
+}
+
+model Sale {
+  id              Int        @id @default(autoincrement())
+  companyId       Int
+  fyId            Int
+  docNo           String
+  docDate         DateTime   @db.Date
+  customerId      Int
+  // Snapshot for printing: the invoice keeps the details it was issued with.
+  customerName    String
+  customerGstin   String?
+  customerAddress String?
+  placeOfSupply   String? // GST state code
+  billType        String     @default("CREDIT") // CASH | CREDIT
+  isInterState    Boolean    @default(false)
+  repId           Int?
+  dueDate         DateTime?  @db.Date
+  cashDiscPct     Decimal    @default(0) @db.Decimal(6, 2)
+  grossAmount     Decimal    @default(0) @db.Decimal(14, 2)
+  itemDiscAmount  Decimal    @default(0) @db.Decimal(14, 2)
+  cashDiscAmount  Decimal    @default(0) @db.Decimal(14, 2)
+  taxableAmount   Decimal    @default(0) @db.Decimal(14, 2)
+  cgstAmount      Decimal    @default(0) @db.Decimal(14, 2)
+  sgstAmount      Decimal    @default(0) @db.Decimal(14, 2)
+  igstAmount      Decimal    @default(0) @db.Decimal(14, 2)
+  cessAmount      Decimal    @default(0) @db.Decimal(14, 2)
+  freightAmount   Decimal    @default(0) @db.Decimal(14, 2)
+  otherCharges    Decimal    @default(0) @db.Decimal(14, 2)
+  roundOff        Decimal    @default(0) @db.Decimal(14, 2)
+  netAmount       Decimal    @default(0) @db.Decimal(14, 2)
+  costAmount      Decimal    @default(0) @db.Decimal(14, 2) // stock cost of goods sold
+  status          String     @default("SAVED") // SAVED | CANCELLED
+  remarks         String?
+  printCount      Int        @default(0)
+  createdBy       Int
+  updatedBy       Int?
+  cancelledAt     DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  customer        Party      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  // E-invoice (IRN from the invoice registration portal) and e-way bill
+  irn             String?
+  ackNo           String?
+  ackDate         DateTime?
+  signedQr        String?
+  irnStatus       String? // GENERATED | CANCELLED
+  irnCancelledAt  DateTime?
+  irnCancelReason String?
+  ewbNo           String?
+  ewbDate         DateTime?
+  ewbValidUpto    DateTime?
+  transporterId   String?
+  transporterName String?
+  transMode       String? // 1 road · 2 rail · 3 air · 4 ship
+  vehicleNo       String?
+  vehicleType     String? // R regular · O over-dimensional cargo
+  transDocNo      String?
+  transDocDate    DateTime?  @db.Date
+  distanceKm      Int?
+  godownId        Int? // sold from (empty = main godown)
+  godown          Godown?    @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  lines           SaleLine[]
+
+  @@unique([companyId, fyId, docNo])
+  @@index([companyId, fyId, docDate])
+  @@index([customerId, status])
+}
+
+model SaleLine {
+  id             Int                  @id @default(autoincrement())
+  saleId         Int
+  lineNo         Int
+  productId      Int
+  batchId        Int
+  batchNo        String
+  expiryDate     DateTime?            @db.Date
+  hsnCode        String?
+  qty            Decimal              @db.Decimal(12, 3)
+  freeQty        Decimal              @default(0) @db.Decimal(12, 3)
+  rate           Decimal              @db.Decimal(14, 4)
+  mrp            Decimal              @default(0) @db.Decimal(14, 2)
+  discPct        Decimal              @default(0) @db.Decimal(6, 2)
+  grossAmount    Decimal              @db.Decimal(14, 2)
+  discAmount     Decimal              @default(0) @db.Decimal(14, 2)
+  cashDiscAmount Decimal              @default(0) @db.Decimal(14, 2)
+  taxableAmount  Decimal              @db.Decimal(14, 2)
+  taxCodeId      Int
+  gstPct         Decimal              @db.Decimal(6, 2)
+  cgstAmount     Decimal              @default(0) @db.Decimal(14, 2)
+  sgstAmount     Decimal              @default(0) @db.Decimal(14, 2)
+  igstAmount     Decimal              @default(0) @db.Decimal(14, 2)
+  cessPct        Decimal              @default(0) @db.Decimal(6, 2)
+  cessAmount     Decimal              @default(0) @db.Decimal(14, 2)
+  lineTotal      Decimal              @db.Decimal(14, 2)
+  costRate       Decimal              @default(0) @db.Decimal(14, 4) // batch landed cost at time of sale
+  // Pricing: where the rate came from and the scheme that applied (for claims)
+  rateSource     String               @default("STANDARD") // STANDARD | SPECIAL
+  schemeId       Int?
+  schemeFreeQty  Decimal              @default(0) @db.Decimal(12, 3) // free units given under the scheme
+  schemeDiscPct  Decimal              @default(0) @db.Decimal(6, 2) // discount % given under the scheme
+  scheme         Scheme?              @relation(fields: [schemeId], references: [id], onDelete: Restrict)
+  // The order line this bill line delivers (billed quantity of an order = sum over saved bills)
+  orderLineId    Int?
+  orderLine      SalesOrderLine?      @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  // The delivery challan line this bill line invoices (stock already left with the challan)
+  dcLineId       Int?
+  dcLine         DeliveryChallanLine? @relation(fields: [dcLineId], references: [id], onDelete: Restrict)
+  sale           Sale                 @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product        Product              @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch          Batch                @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  taxCode        TaxCode              @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
+
+  @@index([productId])
+}
+
+// Receipts (money in from customers) and payments (money out to suppliers).
+model Voucher {
+  id           Int                 @id @default(autoincrement())
+  companyId    Int
+  fyId         Int
+  type         String // RECEIPT | PAYMENT | CREDIT_NOTE | DEBIT_NOTE
+  docNo        String
+  docDate      DateTime            @db.Date
+  partyId      Int
+  accountId    Int? // cash or bank ledger the money went into / came out of (none for credit/debit notes)
+  mode         String              @default("CASH") // CASH | CHEQUE | BANK | UPI | NOTE
+  reason       String? // credit/debit note reason
+  sourceType   String? // SALES_RETURN | PURCHASE_RETURN when created by a return
+  sourceId     Int?
+  // Cheque bounced: the voucher is kept for the record but no longer counts (status BOUNCED)
+  bouncedAt    DateTime?
+  bounceReason String?
+  amount       Decimal             @db.Decimal(14, 2)
+  chequeNo     String?
+  chequeDate   DateTime?           @db.Date
+  bankName     String?
+  reference    String? // UTR / UPI reference
+  narration    String?
+  status       String              @default("SAVED") // SAVED | CANCELLED
+  createdBy    Int
+  updatedBy    Int?
+  cancelledAt  DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  party        Party               @relation("VoucherParty", fields: [partyId], references: [id], onDelete: Restrict)
+  account      Party?              @relation("VoucherAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  allocations  VoucherAllocation[]
+
+  @@unique([companyId, fyId, type, docNo])
+  @@index([partyId, status])
+}
+
+// Which bills a receipt/payment settles. Amount not allocated is "on account".
+model VoucherAllocation {
+  id        Int     @id @default(autoincrement())
+  voucherId Int
+  billType  String // SALE | PURCHASE | OPENING
+  billId    Int? // sale.id / purchase.id; null for the opening balance
+  billNo    String
+  amount    Decimal @db.Decimal(14, 2)
+  voucher   Voucher @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+
+  @@index([billType, billId])
+}
+
+// Sales return (goods back from a customer) or purchase return (goods back to a supplier).
+model ReturnDoc {
+  id             Int          @id @default(autoincrement())
+  companyId      Int
+  fyId           Int
+  kind           String // SALES | PURCHASE
+  docNo          String
+  docDate        DateTime     @db.Date
+  partyId        Int
+  partyName      String
+  partyGstin     String?
+  isInterState   Boolean      @default(false)
+  refBillId      Int? // original sale.id / purchase.id
+  refBillNo      String?
+  refBillDate    DateTime?    @db.Date
+  cashDiscPct    Decimal      @default(0) @db.Decimal(6, 2)
+  grossAmount    Decimal      @default(0) @db.Decimal(14, 2)
+  itemDiscAmount Decimal      @default(0) @db.Decimal(14, 2)
+  cashDiscAmount Decimal      @default(0) @db.Decimal(14, 2)
+  taxableAmount  Decimal      @default(0) @db.Decimal(14, 2)
+  cgstAmount     Decimal      @default(0) @db.Decimal(14, 2)
+  sgstAmount     Decimal      @default(0) @db.Decimal(14, 2)
+  igstAmount     Decimal      @default(0) @db.Decimal(14, 2)
+  cessAmount     Decimal      @default(0) @db.Decimal(14, 2)
+  roundOff       Decimal      @default(0) @db.Decimal(14, 2)
+  netAmount      Decimal      @default(0) @db.Decimal(14, 2)
+  noteId         Int? // the credit/debit note voucher created for it
+  status         String       @default("SAVED") // SAVED | CANCELLED
+  remarks        String?
+  createdBy      Int
+  cancelledAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  party          Party        @relation(fields: [partyId], references: [id], onDelete: Restrict)
+  // Sales return: saleable goods come back into this godown (expired/damaged go to the damage godown).
+  // Purchase return: goods leave from this godown. Empty = main godown.
+  godownId       Int?
+  godown         Godown?      @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  lines          ReturnLine[]
+
+  @@unique([companyId, fyId, kind, docNo])
+  @@index([kind, refBillId])
+}
+
+model ReturnLine {
+  id             Int       @id @default(autoincrement())
+  returnId       Int
+  lineNo         Int
+  refLineId      Int? // original sale/purchase line
+  productId      Int
+  batchId        Int
+  batchNo        String
+  expiryDate     DateTime? @db.Date
+  condition      String    @default("SALEABLE") // SALEABLE | EXPIRED | DAMAGED (sales returns)
+  qty            Decimal   @db.Decimal(12, 3)
+  freeQty        Decimal   @default(0) @db.Decimal(12, 3)
+  rate           Decimal   @db.Decimal(14, 4)
+  discPct        Decimal   @default(0) @db.Decimal(6, 2)
+  grossAmount    Decimal   @db.Decimal(14, 2)
+  discAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  cashDiscAmount Decimal   @default(0) @db.Decimal(14, 2)
+  taxableAmount  Decimal   @db.Decimal(14, 2)
+  taxCodeId      Int
+  gstPct         Decimal   @db.Decimal(6, 2)
+  cgstAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  sgstAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  igstAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  cessPct        Decimal   @default(0) @db.Decimal(6, 2)
+  cessAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  lineTotal      Decimal   @db.Decimal(14, 2)
+  costRate       Decimal   @default(0) @db.Decimal(14, 4)
+  doc            ReturnDoc @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  product        Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch          Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  taxCode        TaxCode   @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
+
+  @@index([refLineId])
+}
+
+// Double-entry postings. Every document writes balanced lines (sum of debit = sum of credit per source).
+model LedgerEntry {
+  id         Int      @id @default(autoincrement())
+  companyId  Int
+  fyId       Int
+  date       DateTime @db.Date
+  ledgerId   Int // Party row: customer, supplier, cash, bank or general ledger
+  debit      Decimal  @default(0) @db.Decimal(14, 2)
+  credit     Decimal  @default(0) @db.Decimal(14, 2)
+  sourceType String // SALE | PURCHASE | RECEIPT | PAYMENT | CREDIT_NOTE | DEBIT_NOTE | SALES_RETURN | PURCHASE_RETURN
+  sourceId   Int
+  docNo      String
+  narration  String?
+  createdAt  DateTime @default(now())
+  ledger     Party    @relation(fields: [ledgerId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, ledgerId, date])
+  @@index([companyId, date])
+  @@index([sourceType, sourceId])
+}
+
+// Journal voucher (free Dr/Cr lines) or expense voucher (expenses paid from cash/bank, optional input GST).
+model Journal {
+  id           Int           @id @default(autoincrement())
+  companyId    Int
+  fyId         Int
+  type         String // JOURNAL | EXPENSE
+  docNo        String
+  docDate      DateTime      @db.Date
+  accountId    Int? // EXPENSE: cash/bank paid from
+  mode         String? // EXPENSE: CASH | CHEQUE | BANK | UPI
+  chequeNo     String?
+  chequeDate   DateTime?     @db.Date
+  reference    String?
+  isInterState Boolean       @default(false) // EXPENSE: input GST as IGST instead of CGST+SGST
+  amount       Decimal       @db.Decimal(14, 2) // journal: total debit; expense: total paid
+  narration    String?
+  status       String        @default("SAVED")
+  createdBy    Int
+  updatedBy    Int?
+  cancelledAt  DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  account      Party?        @relation("JournalAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  lines        JournalLine[]
+
+  @@unique([companyId, fyId, type, docNo])
+}
+
+model JournalLine {
+  id        Int     @id @default(autoincrement())
+  journalId Int
+  lineNo    Int
+  ledgerId  Int
+  debit     Decimal @default(0) @db.Decimal(14, 2) // EXPENSE: the expense amount before GST
+  credit    Decimal @default(0) @db.Decimal(14, 2)
+  gstPct    Decimal @default(0) @db.Decimal(6, 2)
+  taxAmount Decimal @default(0) @db.Decimal(14, 2)
+  narration String?
+  journal   Journal @relation(fields: [journalId], references: [id], onDelete: Cascade)
+  ledger    Party   @relation(fields: [ledgerId], references: [id], onDelete: Restrict)
+}
+
+// ───────────────────────── Pricing ─────────────────────────
+
+// Trade scheme / offer: "buy 10 get 1 free" or "5% off from 24 units", for a product, category or manufacturer
+// (or everything), for all customers, one area or one customer, between two dates.
+// The scheme worth most to the customer is used on a bill line.
+model Scheme {
+  id             Int              @id @default(autoincrement())
+  companyId      Int
+  code           String
+  name           String
+  type           String // FREE_QTY | DISCOUNT
+  buyQty         Decimal          @default(0) @db.Decimal(12, 3) // FREE_QTY: for every buyQty billed …
+  freeQty        Decimal          @default(0) @db.Decimal(12, 3) // … this many free
+  minQty         Decimal          @default(0) @db.Decimal(12, 3) // DISCOUNT: from this quantity on the line
+  discPct        Decimal          @default(0) @db.Decimal(6, 2)
+  // Slabs, e.g. [{minQty:10,freeQty:1},{minQty:25,freeQty:3}]: the highest slab reached applies
+  // (free schemes give its free quantity per multiple of its minimum). Empty = the single values above.
+  slabs          Json?
+  productId      Int?
+  categoryId     Int?
+  manufacturerId Int?
+  areaId         Int?
+  customerId     Int?
+  validFrom      DateTime         @db.Date
+  validTo        DateTime         @db.Date
+  isActive       Boolean          @default(true)
+  remarks        String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  company        Company          @relation(fields: [companyId], references: [id])
+  product        Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  category       ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  manufacturer   Manufacturer?    @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  area           Area?            @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  customer       Party?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  saleLines      SaleLine[]
+
+  @@unique([companyId, code])
+  @@index([companyId, isActive, validFrom, validTo])
+}
+
+// Special rate for one customer and product: a fixed rate and/or a standing discount, optionally between dates.
+model CustomerRate {
+  id         Int       @id @default(autoincrement())
+  companyId  Int
+  customerId Int
+  productId  Int
+  rate       Decimal   @default(0) @db.Decimal(14, 2) // 0 = keep the normal rate
+  discPct    Decimal   @default(0) @db.Decimal(6, 2)
+  validFrom  DateTime? @db.Date
+  validTo    DateTime? @db.Date
+  isActive   Boolean   @default(true)
+  remarks    String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  company    Company   @relation(fields: [companyId], references: [id])
+  customer   Party     @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  product    Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([customerId, productId])
+  @@index([companyId])
+}
+
+// ───────────────────────── Orders ─────────────────────────
+
+// Customer's order, billed later in one or more invoices. What has been billed is worked out from the saved
+// bill lines that point at each order line, so editing or cancelling a bill keeps the order right by itself.
+model SalesOrder {
+  id            Int              @id @default(autoincrement())
+  companyId     Int
+  fyId          Int
+  // ORDER (billed later) or QUOTE (a price offer; converted into an order when the customer agrees)
+  kind          String           @default("ORDER")
+  validUntil    DateTime?        @db.Date // quotations
+  sourceQuoteId Int? // the quotation an order was made from
+  convertedToId Int? // the order a quotation became
+  docNo         String
+  docDate       DateTime         @db.Date
+  customerId    Int
+  customerName  String
+  repId         Int?
+  deliveryDate  DateTime?        @db.Date
+  reference     String? // customer's own PO number / order slip
+  remarks       String?
+  amount        Decimal          @default(0) @db.Decimal(14, 2) // estimated value before GST
+  status        String           @default("SAVED") // SAVED | CLOSED (rest short-closed) | CANCELLED
+  closedAt      DateTime?
+  closeReason   String?
+  createdBy     Int
+  updatedBy     Int?
+  cancelledAt   DateTime?
+  cancelReason  String?
+  // COUNTER (entered by staff) | PORTAL (placed by the customer on the web, module 34) | REP (taken on the rep app, module 33)
+  source          String           @default("COUNTER")
+  portalAccountId Int?
+  // Web orders: staff confirm they have seen the order; the customer can cancel only before this
+  acceptedAt      DateTime?
+  acceptedBy      Int?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  customer      Party            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  lines         SalesOrderLine[]
+
+  @@unique([companyId, fyId, kind, docNo])
+  @@index([companyId, kind, status, docDate])
+}
+
+model SalesOrderLine {
+  id        Int                   @id @default(autoincrement())
+  orderId   Int
+  lineNo    Int
+  productId Int
+  qty       Decimal               @db.Decimal(12, 3)
+  freeQty   Decimal               @default(0) @db.Decimal(12, 3)
+  rate      Decimal               @db.Decimal(14, 4)
+  discPct   Decimal               @default(0) @db.Decimal(6, 2)
+  amount    Decimal               @default(0) @db.Decimal(14, 2) // qty × rate less discount, before GST
+  order     SalesOrder            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product   Product               @relation(fields: [productId], references: [id], onDelete: Restrict)
+  saleLines SaleLine[]
+  dcLines   DeliveryChallanLine[]
+
+  @@index([productId])
+}
+
+// Order placed on a supplier, received later in one or more purchases (received = sum over saved purchase lines).
+model PurchaseOrder {
+  id           Int                 @id @default(autoincrement())
+  companyId    Int
+  fyId         Int
+  docNo        String
+  docDate      DateTime            @db.Date
+  supplierId   Int
+  supplierName String
+  deliveryDate DateTime?           @db.Date
+  reference    String? // supplier's quotation / our indent no.
+  remarks      String?
+  amount       Decimal             @default(0) @db.Decimal(14, 2) // estimated value before GST
+  status       String              @default("SAVED") // SAVED | CLOSED | CANCELLED
+  closedAt     DateTime?
+  closeReason  String?
+  createdBy    Int
+  updatedBy    Int?
+  cancelledAt  DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  supplier     Party               @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  lines        PurchaseOrderLine[]
+
+  @@unique([companyId, fyId, docNo])
+  @@index([companyId, status, docDate])
+}
+
+model PurchaseOrderLine {
+  id            Int            @id @default(autoincrement())
+  orderId       Int
+  lineNo        Int
+  productId     Int
+  qty           Decimal        @db.Decimal(12, 3)
+  freeQty       Decimal        @default(0) @db.Decimal(12, 3)
+  rate          Decimal        @db.Decimal(14, 4)
+  discPct       Decimal        @default(0) @db.Decimal(6, 2)
+  amount        Decimal        @default(0) @db.Decimal(14, 2)
+  order         PurchaseOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product       Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  purchaseLines PurchaseLine[]
+
+  @@index([productId])
+}
+
+// Price level: a group of customers who pay the same normal rates (retail, wholesale, stockist …).
+// Rates come from the level's price list; products not on it get the standard rate less the level's discount %.
+model PriceLevel {
+  id        Int             @id @default(autoincrement())
+  companyId Int
+  code      String
+  name      String
+  discPct   Decimal         @default(0) @db.Decimal(6, 2) // off the standard rate when a product has no list rate
+  isActive  Boolean         @default(true)
+  company   Company         @relation(fields: [companyId], references: [id])
+  customers Party[]
+  rates     PriceListRate[]
+
+  @@unique([companyId, code])
+}
+
+model PriceListRate {
+  id           Int        @id @default(autoincrement())
+  priceLevelId Int
+  productId    Int
+  rate         Decimal    @db.Decimal(14, 2)
+  updatedAt    DateTime   @updatedAt
+  priceLevel   PriceLevel @relation(fields: [priceLevelId], references: [id], onDelete: Cascade)
+  product      Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([priceLevelId, productId])
+}
+
+// ───────────────────────── Godowns & stock control ─────────────────────────
+
+// Warehouse / store room. The damage godown holds expired and damaged goods: never billed, not counted as stock value.
+model Godown {
+  id           Int               @id @default(autoincrement())
+  companyId    Int
+  code         String
+  name         String
+  kind         String            @default("NORMAL") // NORMAL | DAMAGE
+  isSaleable   Boolean           @default(true)
+  isDefault    Boolean           @default(false)
+  isActive     Boolean           @default(true)
+  address      String?
+  company      Company           @relation(fields: [companyId], references: [id])
+  movements    StockMovement[]
+  sales        Sale[]
+  purchases    Purchase[]
+  returns      ReturnDoc[]
+  transfersOut StockTransfer[]   @relation("TransferFrom")
+  transfersIn  StockTransfer[]   @relation("TransferTo")
+  challans     DeliveryChallan[]
+  counts       StockCount[]
+
+  @@unique([companyId, code])
+}
+
+// Stock moved from one godown to another (also used to move expired stock into the damage godown).
+model StockTransfer {
+  id           Int                 @id @default(autoincrement())
+  companyId    Int
+  fyId         Int
+  docNo        String
+  docDate      DateTime            @db.Date
+  fromGodownId Int
+  toGodownId   Int
+  reason       String?
+  remarks      String?
+  status       String              @default("SAVED") // SAVED | CANCELLED
+  createdBy    Int
+  updatedBy    Int?
+  cancelledAt  DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  fromGodown   Godown              @relation("TransferFrom", fields: [fromGodownId], references: [id], onDelete: Restrict)
+  toGodown     Godown              @relation("TransferTo", fields: [toGodownId], references: [id], onDelete: Restrict)
+  lines        StockTransferLine[]
+
+  @@unique([companyId, fyId, docNo])
+}
+
+model StockTransferLine {
+  id         Int           @id @default(autoincrement())
+  transferId Int
+  lineNo     Int
+  productId  Int
+  batchId    Int
+  qty        Decimal       @db.Decimal(12, 3)
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product    Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch      Batch         @relation(fields: [batchId], references: [id], onDelete: Restrict)
+}
+
+// Goods sent to a customer before billing. Stock leaves with the challan; the bill made from it moves no stock.
+model DeliveryChallan {
+  id           Int                   @id @default(autoincrement())
+  companyId    Int
+  fyId         Int
+  docNo        String
+  docDate      DateTime              @db.Date
+  customerId   Int
+  customerName String
+  godownId     Int?
+  orderId      Int? // the sales order it delivers, if any
+  vehicleNo    String?
+  remarks      String?
+  status       String                @default("SAVED") // SAVED | CANCELLED (billed / part billed worked out from bills)
+  createdBy    Int
+  updatedBy    Int?
+  cancelledAt  DateTime?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  customer     Party                 @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  godown       Godown?               @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  lines        DeliveryChallanLine[]
+
+  @@unique([companyId, fyId, docNo])
+  @@index([companyId, customerId, status])
+}
+
+model DeliveryChallanLine {
+  id          Int             @id @default(autoincrement())
+  challanId   Int
+  lineNo      Int
+  productId   Int
+  batchId     Int
+  qty         Decimal         @db.Decimal(12, 3)
+  freeQty     Decimal         @default(0) @db.Decimal(12, 3)
+  rate        Decimal         @db.Decimal(14, 4)
+  discPct     Decimal         @default(0) @db.Decimal(6, 2)
+  orderLineId Int?
+  challan     DeliveryChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)
+  product     Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch       Batch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  orderLine   SalesOrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  saleLines   SaleLine[]
+}
+
+// Physical stock count (or a direct stock adjustment / write-off). Posting brings book stock to the counted
+// quantity with stock movements; stock value, and so profit, follow from them.
+model StockCount {
+  id        Int              @id @default(autoincrement())
+  companyId Int
+  fyId      Int
+  docNo     String
+  docDate   DateTime         @db.Date
+  godownId  Int?
+  kind      String           @default("COUNT") // COUNT (counted qty) | ADJUSTMENT (+/− qty) | WRITE_OFF (destroy expired/damaged)
+  reason    String?
+  remarks   String?
+  status    String           @default("DRAFT") // DRAFT | POSTED | CANCELLED
+  postedAt  DateTime?
+  createdBy Int
+  updatedBy Int?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  godown    Godown?          @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  lines     StockCountLine[]
+
+  @@unique([companyId, fyId, docNo])
+}
+
+model StockCountLine {
+  id         Int        @id @default(autoincrement())
+  countId    Int
+  lineNo     Int
+  productId  Int
+  batchId    Int
+  systemQty  Decimal    @default(0) @db.Decimal(12, 3) // book stock when counted / posted
+  countedQty Decimal?   @db.Decimal(12, 3) // COUNT: what was found (empty = not counted yet)
+  diffQty    Decimal    @default(0) @db.Decimal(12, 3) // + excess / − shortage
+  costRate   Decimal    @default(0) @db.Decimal(14, 4)
+  note       String?
+  count      StockCount @relation(fields: [countId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch      Batch      @relation(fields: [batchId], references: [id], onDelete: Restrict)
+}
+
+// ───────────────────────── Banking ─────────────────────────
+
+// Date a bank entry appeared on the bank statement (bank reconciliation). Kept by source document and ledger,
+// so re-posting the books never loses it.
+model BankRecon {
+  id         Int      @id @default(autoincrement())
+  companyId  Int
+  ledgerId   Int
+  sourceType String
+  sourceId   Int
+  bankDate   DateTime @db.Date
+  createdBy  Int
+  createdAt  DateTime @default(now())
+
+  @@unique([ledgerId, sourceType, sourceId])
+  @@index([companyId, ledgerId])
+}
+
+/// A delivery trip / load sheet (module 36): bills and challans loaded on one vehicle, checked, sent and delivered.
+model Dispatch {
+  id           Int            @id @default(autoincrement())
+  companyId    Int
+  fyId         Int
+  docNo        String
+  docDate      DateTime       @db.Date
+  vehicleNo    String?
+  driverName   String?
+  driverMobile String?
+  deliveryBy   String? // delivery person / salesman going with the vehicle
+  route        String?
+  status       String         @default("PLANNED") // PLANNED | LOADED | OUT | CLOSED | CANCELLED
+  remarks      String?
+  loadedAt     DateTime?
+  dispatchedAt DateTime?
+  closedAt     DateTime?
+  createdBy    Int
+  updatedBy    Int?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  items        DispatchItem[]
+
+  @@unique([companyId, fyId, docNo])
+  @@index([companyId, status])
+}
+
+model DispatchItem {
+  id          Int       @id @default(autoincrement())
+  dispatchId  Int
+  seq         Int
+  sourceType  String // SALE | DELIVERY_CHALLAN
+  sourceId    Int
+  docNo       String
+  partyId     Int
+  partyName   String
+  amount      Decimal   @default(0) @db.Decimal(14, 2)
+  packages    Int       @default(0)
+  checked     Boolean   @default(false)
+  status      String    @default("PENDING") // PENDING | DELIVERED | NOT_DELIVERED
+  deliveredAt DateTime?
+  receivedBy  String?
+  collected   Decimal   @default(0) @db.Decimal(14, 2) // money the delivery person brought back (receipt entered separately)
+  reason      String? // why not delivered
+  dispatch    Dispatch  @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+
+  @@index([sourceType, sourceId])
+}
+
+// ───────────── 29 Production, BOM & QC ─────────────
+
+/// Bill of materials: what goes into one production run of a finished product.
+model Bom {
+  id           Int       @id @default(autoincrement())
+  companyId    Int
+  code         String
+  name         String
+  productId    Int // finished product
+  outputQty    Decimal   @default(1) @db.Decimal(12, 3) // finished units one run of this BOM gives
+  labourCost   Decimal   @default(0) @db.Decimal(14, 2) // per run of outputQty
+  overheadCost Decimal   @default(0) @db.Decimal(14, 2) // per run of outputQty
+  qcRequired   Boolean   @default(true)
+  isActive     Boolean   @default(true)
+  remarks      String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  product      Product   @relation("BomOutput", fields: [productId], references: [id], onDelete: Restrict)
+  lines        BomLine[]
+
+  @@unique([companyId, code])
+}
+
+model BomLine {
+  id        Int     @id @default(autoincrement())
+  bomId     Int
+  lineNo    Int
+  productId Int // raw material / packing material
+  qty       Decimal @db.Decimal(12, 3) // per run of outputQty
+  scrapPct  Decimal @default(0) @db.Decimal(6, 2) // extra allowed for wastage
+  bom       Bom     @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  product   Product @relation("BomInput", fields: [productId], references: [id], onDelete: Restrict)
+}
+
+/// A production run: planned from a BOM, completed with actual consumption, QC result and the finished batch.
+model Production {
+  id            Int              @id @default(autoincrement())
+  companyId     Int
+  fyId          Int
+  docNo         String
+  docDate       DateTime         @db.Date
+  bomId         Int
+  productId     Int
+  plannedQty    Decimal          @db.Decimal(12, 3)
+  producedQty   Decimal          @default(0) @db.Decimal(12, 3) // passed QC, into stock
+  rejectedQty   Decimal          @default(0) @db.Decimal(12, 3) // failed QC, into the damage godown
+  batchNo       String?
+  expiryDate    DateTime?        @db.Date
+  mfgDate       DateTime?        @db.Date
+  mrp           Decimal          @default(0) @db.Decimal(14, 2)
+  saleRate      Decimal          @default(0) @db.Decimal(14, 2)
+  godownId      Int? // where materials come from and goods go (empty = main godown)
+  status        String           @default("PLANNED") // PLANNED | COMPLETED | CANCELLED
+  qcStatus      String           @default("PENDING") // PENDING | PASSED | PARTIAL | FAILED
+  qcNote        String?
+  labourCost    Decimal          @default(0) @db.Decimal(14, 2)
+  overheadCost  Decimal          @default(0) @db.Decimal(14, 2)
+  materialCost  Decimal          @default(0) @db.Decimal(14, 2)
+  unitCost      Decimal          @default(0) @db.Decimal(14, 4)
+  outputBatchId Int?
+  remarks       String?
+  createdBy     Int
+  updatedBy     Int?
+  completedAt   DateTime?
+  cancelledAt   DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  lines         ProductionLine[]
+
+  @@unique([companyId, fyId, docNo])
+}
+
+model ProductionLine {
+  id           Int        @id @default(autoincrement())
+  productionId Int
+  lineNo       Int
+  productId    Int
+  batchId      Int?
+  standardQty  Decimal    @db.Decimal(12, 3) // what the BOM says for the quantity made
+  actualQty    Decimal    @default(0) @db.Decimal(12, 3) // what was really used
+  costRate     Decimal    @default(0) @db.Decimal(14, 4)
+  value        Decimal    @default(0) @db.Decimal(14, 2)
+  production   Production @relation(fields: [productionId], references: [id], onDelete: Cascade)
+}
+
+// ───────────── 30 Loyalty ─────────────
+
+model LoyaltyProgram {
+  id              Int      @id @default(autoincrement())
+  companyId       Int      @unique
+  name            String   @default("Loyalty points")
+  slabs           Json // [{ "from": 0, "pointsPer100": 1 }, { "from": 5000, "pointsPer100": 1.5 }] on the bill amount
+  pointValue      Decimal  @default(0.25) @db.Decimal(10, 4) // rupees per point when redeemed as a discount
+  minRedeemPoints Int      @default(100)
+  expiryDays      Int      @default(365) // points not used within this many days lapse (0 = never)
+  isActive        Boolean  @default(true)
+  updatedAt       DateTime @updatedAt
+}
+
+model LoyaltyCard {
+  id         Int      @id @default(autoincrement())
+  companyId  Int
+  partyId    Int      @unique
+  cardNo     String
+  enrolledOn DateTime @db.Date
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@unique([companyId, cardNo])
+}
+
+model LoyaltyEntry {
+  id         Int      @id @default(autoincrement())
+  companyId  Int
+  partyId    Int
+  date       DateTime @db.Date
+  kind       String // EARN | REDEEM | EXPIRE | ADJUST
+  points     Decimal  @db.Decimal(12, 2) // + earned / − used
+  amount     Decimal  @default(0) @db.Decimal(14, 2) // bill amount (earn) or value given (redeem)
+  sourceType String? // SALE | CREDIT_NOTE | GIFT
+  sourceId   Int?
+  giftId     Int?
+  note       String?
+  createdBy  Int?
+  createdAt  DateTime @default(now())
+
+  @@index([companyId, partyId])
+  @@index([sourceType, sourceId])
+}
+
+model LoyaltyGift {
+  id        Int     @id @default(autoincrement())
+  companyId Int
+  code      String
+  name      String
+  points    Int
+  isActive  Boolean @default(true)
+
+  @@unique([companyId, code])
+}
+
+// ───────────── 31 Multi-company billing ─────────────
+
+/// The same customer in two companies of a billing group.
+model PartyLink {
+  id            Int      @id @default(autoincrement())
+  partyId       Int
+  linkedPartyId Int
+  createdAt     DateTime @default(now())
+
+  @@unique([partyId, linkedPartyId])
+}
+
+// ───────────── 35 Owner approvals ─────────────
+
+model ApprovalRequest {
+  id           Int       @id @default(autoincrement())
+  companyId    Int
+  kind         String // CREDIT_LIMIT | DISCOUNT | PAYMENT | PURCHASE_ORDER
+  status       String    @default("PENDING") // PENDING | APPROVED | REJECTED | USED
+  title        String
+  detail       String
+  amount       Decimal   @default(0) @db.Decimal(14, 2)
+  fingerprint  String // what exactly was asked (party, amount, lines): an approval fits only that
+  requestedBy  Int
+  requestedAt  DateTime  @default(now())
+  decidedBy    Int?
+  decidedAt    DateTime?
+  decisionNote String?
+  usedAt       DateTime?
+  usedRef      String? // document saved with it
+
+  @@index([companyId, status])
+}
+
+// ───────────── 34 Customer web ordering ─────────────
+
+/// A customer's sign-in to the web ordering portal. One per customer; the login id is unique within the company.
+model PortalAccount {
+  id                 Int       @id @default(autoincrement())
+  companyId          Int
+  partyId            Int       @unique
+  loginId            String
+  passwordHash       String
+  // A password set by staff must be changed at the first sign-in
+  mustChangePassword Boolean   @default(true)
+  isActive           Boolean   @default(true)
+  failedLogins       Int       @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  createdBy          Int
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  party              Party     @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, loginId])
+}
+
+// ───────────── 32 Branch / head-office sync ─────────────
+// Every outlet runs its own DistroERP (works offline). Head office owns the product master and prices and sends them
+// down; branches queue their sales and returns and send them up with stock and outstanding snapshots when online.
+
+/// How this company takes part in sync: STANDALONE (default), HQ (head office) or BRANCH (an outlet of a head office).
+model SyncConfig {
+  id            Int       @id @default(autoincrement())
+  companyId     Int       @unique
+  role          String    @default("STANDALONE")
+  // Branch only: who we are at head office and how to reach it. The key is a shared secret, never sent to the screens.
+  branchCode    String?
+  hqUrl         String?
+  branchKey     String?
+  autoMinutes   Int       @default(15) // 0 = sync only when asked
+  // Branch only: master version last applied, documents collected into the queue up to this change time
+  pullVersion   String?
+  lastPullAt    DateTime?
+  collectedUpto DateTime?
+  lastPushAt    DateTime?
+  lastAttemptAt DateTime?
+  lastError     String?
+  updatedAt     DateTime  @updatedAt
+}
+
+/// Branch: documents waiting to go to head office (the sync queue). A document changed again is queued again.
+model SyncOutbox {
+  id        Int       @id @default(autoincrement())
+  companyId Int
+  type      String // SALE | SALES_RETURN
+  refId     Int
+  docNo     String
+  version   DateTime // the document's change time when queued
+  status    String    @default("PENDING") // PENDING | SENT | SKIPPED (a newer change of the same document was sent)
+  attempts  Int       @default(0)
+  lastError String?
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
+
+  @@unique([companyId, type, refId, version])
+  @@index([companyId, status])
+}
+
+/// What happened at each sync, and the conflicts settled by the rules (both sides).
+model SyncLog {
+  id         Int      @id @default(autoincrement())
+  companyId  Int
+  at         DateTime @default(now())
+  direction  String // PULL | PUSH | RECEIVE | SERVE
+  branchCode String?
+  ok         Boolean  @default(true)
+  summary    String
+  conflicts  Json?
+
+  @@index([companyId, at])
+}
+
+/// Head office: the outlets allowed to sync, each with its own key (only a hash is kept).
+model SyncBranch {
+  id          Int       @id @default(autoincrement())
+  companyId   Int
+  code        String    @unique
+  name        String
+  keyHash     String
+  isActive    Boolean   @default(true)
+  lastSeenAt  DateTime?
+  lastPushAt  DateTime?
+  pullVersion String? // master version the branch says it has
+  queueLength Int       @default(0) // documents still waiting at the branch when it last reported
+  createdBy   Int
+  createdAt   DateTime  @default(now())
+  docs        BranchDoc[]
+  stock       BranchStock[]
+  outstanding BranchOutstanding[]
+}
+
+/// Head office copy of a branch document (the branch keeps the books; this is for consolidated reports).
+model BranchDoc {
+  id          Int        @id @default(autoincrement())
+  branchId    Int
+  type        String // SALE | SALES_RETURN
+  docNo       String
+  docDate     DateTime   @db.Date
+  partyCode   String?
+  partyName   String
+  partyGstin  String?
+  billType    String?
+  taxable     Decimal    @db.Decimal(14, 2)
+  tax         Decimal    @db.Decimal(14, 2)
+  net         Decimal    @db.Decimal(14, 2)
+  status      String // SAVED | CANCELLED
+  version     DateTime // branch change time; an older version never replaces a newer one
+  lines       Json // [{ productCode, productName, qty, freeQty, taxable, tax, total }]
+  receivedAt  DateTime   @default(now())
+  branch      SyncBranch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, type, docNo])
+  @@index([branchId, docDate])
+}
+
+/// Head office: each branch's stock as of its last sync (replaced every time).
+model BranchStock {
+  id          Int        @id @default(autoincrement())
+  branchId    Int
+  productCode String
+  productName String
+  qty         Decimal    @db.Decimal(14, 3)
+  value       Decimal    @db.Decimal(14, 2)
+  asOf        DateTime
+  branch      SyncBranch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, productCode])
+}
+
+/// Head office: what each branch's customers owe, as of its last sync (replaced every time).
+model BranchOutstanding {
+  id        Int        @id @default(autoincrement())
+  branchId  Int
+  partyCode String
+  partyName String
+  balance   Decimal    @db.Decimal(14, 2)
+  overdue   Decimal    @db.Decimal(14, 2)
+  asOf      DateTime
+  branch    SyncBranch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, partyCode])
+}
+
+// ───────────── 33 Sales rep mobile app ─────────────
+// Reps sign in on their phone (/rep), work their beat for the day, take orders (they become sales orders marked
+// "rep"), record no-order reasons and collections (approved by staff into receipts), each with the GPS position.
+// The app keeps working without network: actions wait in the phone and are sent once (clientId) when it is back.
+
+/// A rep's sign-in for the mobile app. A password set by staff must be changed at the first sign-in.
+model RepAccount {
+  id                 Int       @id @default(autoincrement())
+  companyId          Int
+  repId              Int       @unique
+  loginId            String
+  passwordHash       String
+  mustChangePassword Boolean   @default(true)
+  isActive           Boolean   @default(true)
+  failedLogins       Int       @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  createdBy          Int
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  rep                Rep       @relation(fields: [repId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, loginId])
+}
+
+/// Beat plan: which beats (areas) a rep works on which weekday (1 = Monday … 7 = Sunday).
+model RepBeat {
+  id        Int  @id @default(autoincrement())
+  companyId Int
+  repId     Int
+  weekday   Int
+  areaId    Int
+  rep       Rep  @relation(fields: [repId], references: [id], onDelete: Cascade)
+  area      Area @relation(fields: [areaId], references: [id], onDelete: Cascade)
+
+  @@unique([repId, weekday, areaId])
+}
+
+/// A rep's working day: start and end with their positions.
+model RepDay {
+  id        Int       @id @default(autoincrement())
+  companyId Int
+  repId     Int
+  date      DateTime  @db.Date
+  startAt   DateTime
+  startLat  Decimal?  @db.Decimal(10, 7)
+  startLng  Decimal?  @db.Decimal(10, 7)
+  endAt     DateTime?
+  endLat    Decimal?  @db.Decimal(10, 7)
+  endLng    Decimal?  @db.Decimal(10, 7)
+
+  @@unique([repId, date])
+}
+
+/// A call on a customer: ORDER, NO_ORDER (with the reason) or COLLECTION, where and when.
+model RepVisit {
+  id           Int      @id @default(autoincrement())
+  companyId    Int
+  repId        Int
+  partyId      Int
+  visitDate    DateTime @db.Date
+  at           DateTime
+  lat          Decimal? @db.Decimal(10, 7)
+  lng          Decimal? @db.Decimal(10, 7)
+  accuracyM    Int?
+  // Metres from the shop's pinned location (null when either is unknown)
+  distanceM    Int?
+  outcome      String
+  reason       String?
+  remarks      String?
+  orderId      Int?
+  collectionId Int?
+  clientId     String
+  createdAt    DateTime @default(now())
+  rep          Rep      @relation(fields: [repId], references: [id], onDelete: Restrict)
+  party        Party    @relation(fields: [partyId], references: [id], onDelete: Restrict)
+
+  @@unique([companyId, clientId])
+  @@index([companyId, repId, visitDate])
+}
+
+/// Money a rep collected: waits for staff to approve it (then it becomes a receipt) or reject it.
+model RepCollection {
+  id           Int       @id @default(autoincrement())
+  companyId    Int
+  repId        Int
+  partyId      Int
+  docDate      DateTime  @db.Date
+  at           DateTime
+  mode         String // CASH | CHEQUE | UPI
+  amount       Decimal   @db.Decimal(14, 2)
+  chequeNo     String?
+  chequeDate   DateTime? @db.Date
+  bankName     String?
+  reference    String?
+  remarks      String?
+  lat          Decimal?  @db.Decimal(10, 7)
+  lng          Decimal?  @db.Decimal(10, 7)
+  status       String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  voucherId    Int?
+  decidedBy    Int?
+  decidedAt    DateTime?
+  rejectReason String?
+  clientId     String
+  createdAt    DateTime  @default(now())
+  rep          Rep       @relation(fields: [repId], references: [id], onDelete: Restrict)
+  party        Party     @relation(fields: [partyId], references: [id], onDelete: Restrict)
+
+  @@unique([companyId, clientId])
+  @@index([companyId, status])
+}
